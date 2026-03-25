@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Asteroids3D</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { overflow: hidden; background: #000; font-family: 'Courier New', monospace; }
+canvas { display: block; }
+
+#ui {
+  position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+  pointer-events: none; z-index: 10;
+}
+
+#hud {
+  position: absolute; top: 20px; left: 20px; right: 20px;
+  display: flex; justify-content: space-between; align-items: flex-start;
+  color: #0ff; font-size: 18px; text-shadow: 0 0 10px #0ff, 0 0 20px #0ff;
+}
+
+#hud-left, #hud-right { display: flex; flex-direction: column; gap: 5px; }
+#hud-right { align-items: flex-end; }
+
+#screen-overlay {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  color: #fff; text-align: center; pointer-events: auto;
+}
+
+#screen-overlay h1 {
+  font-size: 72px; color: #0ff; margin-bottom: 10px;
+  text-shadow: 0 0 20px #0ff, 0 0 40px #0ff, 0 0 80px #08f;
+}
+
+#screen-overlay h2 {
+  font-size: 36px; color: #f0f; margin-bottom: 20px;
+  text-shadow: 0 0 15px #f0f, 0 0 30px #f0f;
+}
+
+#screen-overlay p {
+  font-size: 18px; color: #aaa; margin: 5px 0;
+}
+
+#screen-overlay .blink {
+  font-size: 24px; color: #0f0; margin-top: 30px;
+  animation: blink 1s infinite;
+  text-shadow: 0 0 10px #0f0, 0 0 20px #0f0;
+}
+
+@keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+.lives-display { display: flex; gap: 5px; }
+.life-icon {
+  width: 0; height: 0;
+  border-left: 8px solid transparent; border-right: 8px solid transparent;
+  border-bottom: 16px solid #0f0; filter: drop-shadow(0 0 4px #0f0);
+}
+.life-icon.lost { border-bottom-color: #333; filter: none; }
+
+#crosshair {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 20px; height: 20px; display: none;
+}
+#crosshair::before, #crosshair::after {
+  content: ''; position: absolute; background: rgba(0,255,255,0.5);
+}
+#crosshair::before { width: 2px; height: 100%; left: 50%; transform: translateX(-50%); }
+#crosshair::after { height: 2px; width: 100%; top: 50%; transform: translateY(-50%); }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <div id="hud" style="display:none;">
+    <div id="hud-left">
+      <div id="score-display">SCORE: 0</div>
+      <div id="level-display">LEVEL: 1</div>
+    </div>
+    <div id="hud-right">
+      <div id="lives-display" class="lives-display"></div>
+    </div>
+  </div>
+  <div id="crosshair"></div>
+  <div id="screen-overlay">
+    <h1>ASTEROIDS3D</h1>
+    <h2>DEEP SPACE</h2>
+    <p>WASD - Fly &nbsp;|&nbsp; Mouse - Aim &nbsp;|&nbsp; Space/Click - Shoot</p>
+    <p>Q/E - Strafe Up/Down &nbsp;|&nbsp; P - Pause</p>
+    <p class="blink">PRESS ENTER TO LAUNCH</p>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+"use strict";
+
+// ─── Constants ───
+const ARENA_SIZE = 300;
+const HALF_ARENA = ARENA_SIZE / 2;
+const BULLET_SPEED = 250;
+const BULLET_LIFETIME = 2.0;
+const PLAYER_SPEED = 60;
+const PLAYER_STRAFE = 50;
+const MOUSE_SENSITIVITY = 0.002;
+const ASTEROID_SIZES = [12, 6, 3];
+const ASTEROID_SPEEDS = [15, 25, 40];
+const ASTEROID_SCORES = [20, 50, 100];
+const INVULN_TIME = 2.5;
+const MAX_LIVES = 3;
+const SHIP_COLLISION_RADIUS = 2;
+
+// ─── State ───
+let scene, camera, renderer, clock;
+let ship, shipGroup;
+let bullets = [], asteroids = [], particles = [], explosions = [];
+let score = 0, lives = MAX_LIVES, level = 1;
+let gameState = 'title'; // title, playing, gameover, paused
+let keys = {};
+let mouseX = 0, mouseY = 0;
+let shipEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+let invulnTimer = 0;
+let pointerLocked = false;
+
+// ─── DOM Refs ───
+const hudEl = document.getElementById('hud');
+const scoreEl = document.getElementById('score-display');
+const levelEl = document.getElementById('level-display');
+const livesEl = document.getElementById('lives-display');
+const overlayEl = document.getElementById('screen-overlay');
+const crosshairEl = document.getElementById('crosshair');
+
+// ─── Init Three.js ───
+function initRenderer() {
+  scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x000011, 0.003);
+
+  camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.2;
+  document.body.appendChild(renderer.domElement);
+
+  clock = new THREE.Clock();
+
+  // Lighting
+  const ambient = new THREE.AmbientLight(0x111133, 0.5);
+  scene.add(ambient);
+
+  const point1 = new THREE.PointLight(0x0088ff, 2, 500);
+  point1.position.set(100, 100, 100);
+  scene.add(point1);
+
+  const point2 = new THREE.PointLight(0xff00ff, 1.5, 500);
+  point2.position.set(-100, -50, -100);
+  scene.add(point2);
+
+  // Starfield
+  createStarfield();
+}
+
+function createStarfield() {
+  const count = 3000;
+  const positions = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    positions[i * 3] = (Math.random() - 0.5) * 800;
+    positions[i * 3 + 1] = (Math.random() - 0.5) * 800;
+    positions[i * 3 + 2] = (Math.random() - 0.5) * 800;
+    const c = 0.3 + Math.random() * 0.7;
+    const tint = Math.random();
+    colors[i * 3] = tint > 0.8 ? c : c * 0.7;
+    colors[i * 3 + 1] = tint > 0.6 ? c : c * 0.6;
+    colors[i * 3 + 2] = c;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const mat = new THREE.PointsMaterial({
+    size: 1.5, vertexColors: true, transparent: true, opacity: 0.8,
+    blending: THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true
+  });
+  scene.add(new THREE.Points(geo, mat));
+}
+
+// ─── Ship ───
+function createShip() {
+  shipGroup = new THREE.Group();
+
+  // Main body — elongated cone
+  const bodyGeo = new THREE.ConeGeometry(1.2, 5, 8);
+  bodyGeo.rotateX(Math.PI / 2);
+  const bodyMat = new THREE.MeshPhongMaterial({
+    color: 0x00ffff, emissive: 0x004444, shininess: 100,
+    transparent: true, opacity: 0.9
+  });
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
+  shipGroup.add(body);
+
+  // Wings
+  const wingShape = new THREE.Shape();
+  wingShape.moveTo(0, 0);
+  wingShape.lineTo(-4, -1.5);
+  wingShape.lineTo(-1, 0.5);
+  wingShape.closePath();
+  const wingGeo = new THREE.ExtrudeGeometry(wingShape, { depth: 0.2, bevelEnabled: false });
+  const wingMat = new THREE.MeshPhongMaterial({
+    color: 0x0088ff, emissive: 0x002244, shininess: 80,
+    transparent: true, opacity: 0.85
+  });
+
+  const wingL = new THREE.Mesh(wingGeo, wingMat);
+  wingL.position.set(-0.5, 0, 0.5);
+  wingL.rotation.y = Math.PI;
+  shipGroup.add(wingL);
+
+  const wingR = new THREE.Mesh(wingGeo, wingMat.clone());
+  wingR.position.set(0.5, 0, 0.5);
+  wingR.scale.x = -1;
+  wingR.rotation.y = Math.PI;
+  shipGroup.add(wingR);
+
+  // Engine glow
+  const engineGeo = new THREE.SphereGeometry(0.6, 8, 8);
+  const engineMat = new THREE.MeshBasicMaterial({
+    color: 0x00ff88, transparent: true, opacity: 0.7,
+    blending: THREE.AdditiveBlending
+  });
+  const engine = new THREE.Mesh(engineGeo, engineMat);
+  engine.position.set(0, 0, 2.2);
+  engine.name = 'engine';
+  shipGroup.add(engine);
+
+  // Ship light
+  const shipLight = new THREE.PointLight(0x00ffff, 1, 30);
+  shipLight.position.set(0, 0, -2);
+  shipGroup.add(shipLight);
+
+  shipGroup.position.set(0, 0, 0);
+  scene.add(shipGroup);
+  ship = shipGroup;
+}
+
+// ─── Asteroids ───
+function createAsteroidMesh(sizeIndex) {
+  const radius = ASTEROID_SIZES[sizeIndex];
+  const detail = sizeIndex === 0 ? 2 : sizeIndex === 1 ? 1 : 1;
+  const geo = new THREE.IcosahedronGeometry(radius, detail);
+
+  // Displace vertices for bumpy look
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const v = new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i));
+    const len = v.length();
+    const displacement = (Math.random() - 0.5) * radius * 0.4;
+    v.normalize().multiplyScalar(len + displacement);
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  geo.computeVertexNormals();
+
+  const hue = Math.random();
+  const neonColors = [0xff4400, 0xff8800, 0xaa6633, 0x886644, 0xcc5522];
+  const color = neonColors[Math.floor(Math.random() * neonColors.length)];
+
+  const mat = new THREE.MeshPhongMaterial({
+    color: color,
+    emissive: new THREE.Color(color).multiplyScalar(0.2),
+    shininess: 30,
+    flatShading: true,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+
+  // Wireframe overlay for neon effect
+  const wireMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(color).multiplyScalar(1.5),
+    wireframe: true, transparent: true, opacity: 0.15,
+    blending: THREE.AdditiveBlending
+  });
+  const wire = new THREE.Mesh(geo.clone(), wireMat);
+  mesh.add(wire);
+
+  return mesh;
+}
+
+function spawnAsteroid(sizeIndex, position) {
+  const mesh = createAsteroidMesh(sizeIndex);
+
+  if (position) {
+    mesh.position.copy(position);
+  } else {
+    // Spawn away from the player
+    const dir = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+    const dist = HALF_ARENA * 0.5 + Math.random() * HALF_ARENA * 0.4;
+    mesh.position.copy(dir.multiplyScalar(dist));
+  }
+
+  const speed = ASTEROID_SPEEDS[sizeIndex] * (0.5 + Math.random());
+  const velocity = new THREE.Vector3(
+    Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5
+  ).normalize().multiplyScalar(speed);
+
+  const rotSpeed = new THREE.Vector3(
+    (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2
+  );
+
+  scene.add(mesh);
+  asteroids.push({
+    mesh, sizeIndex, velocity, rotSpeed,
+    radius: ASTEROID_SIZES[sizeIndex]
+  });
+}
+
+function spawnWave() {
+  const count = 3 + level * 2;
+  for (let i = 0; i < count; i++) {
+    spawnAsteroid(0);
+  }
+}
+
+// ─── Bullets ───
+function createBullet() {
+  const geo = new THREE.SphereGeometry(0.3, 6, 6);
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x00ff00,
+    transparent: true,
+    opacity: 0.9,
+    blending: THREE.AdditiveBlending
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+
+  // Glow sprite
+  const glowGeo = new THREE.SphereGeometry(0.8, 6, 6);
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: 0x00ff44, transparent: true, opacity: 0.3,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  mesh.add(new THREE.Mesh(glowGeo, glowMat));
+
+  // Point light on bullet
+  const light = new THREE.PointLight(0x00ff00, 0.5, 15);
+  mesh.add(light);
+
+  return mesh;
+}
+
+function shoot() {
+  const mesh = createBullet();
+  const forward = new THREE.Vector3(0, 0, -1);
+  forward.applyQuaternion(ship.quaternion);
+
+  mesh.position.copy(ship.position).add(forward.clone().multiplyScalar(3));
+  const velocity = forward.multiplyScalar(BULLET_SPEED);
+
+  scene.add(mesh);
+  bullets.push({ mesh, velocity, life: BULLET_LIFETIME });
+}
+
+// ─── Particles / Explosions ───
+function spawnExplosion(position, color, count, size) {
+  count = count || 30;
+  size = size || 0.3;
+  const c = new THREE.Color(color);
+
+  for (let i = 0; i < count; i++) {
+    const geo = new THREE.SphereGeometry(size * (0.5 + Math.random()), 4, 4);
+    const mat = new THREE.MeshBasicMaterial({
+      color: c, transparent: true, opacity: 1,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(position);
+
+    const velocity = new THREE.Vector3(
+      (Math.random() - 0.5), (Math.random() - 0.5), (Math.random() - 0.5)
+    ).normalize().multiplyScalar(20 + Math.random() * 40);
+
+    scene.add(mesh);
+    particles.push({ mesh, velocity, life: 0.5 + Math.random() * 0.8, maxLife: 1.3 });
+  }
+}
+
+// ─── Collision ───
+function checkCollisions() {
+  // Bullets vs asteroids
+  for (let bi = bullets.length - 1; bi >= 0; bi--) {
+    const b = bullets[bi];
+    for (let ai = asteroids.length - 1; ai >= 0; ai--) {
+      const a = asteroids[ai];
+      const dist = b.mesh.position.distanceTo(a.mesh.position);
+      if (dist < a.radius * 0.9) {
+        // Hit!
+        score += ASTEROID_SCORES[a.sizeIndex];
+        updateHUD();
+
+        // Explosion
+        const expColor = a.mesh.material.emissive.getHex() || 0xff8800;
+        spawnExplosion(a.mesh.position.clone(), expColor, 15 + (2 - a.sizeIndex) * 10, ASTEROID_SIZES[a.sizeIndex] * 0.15);
+
+        // Split
+        if (a.sizeIndex < 2) {
+          const newSize = a.sizeIndex + 1;
+          const splitCount = 2 + Math.floor(Math.random() * 2); // 2-3 pieces
+          for (let s = 0; s < splitCount; s++) {
+            const offset = new THREE.Vector3(
+              (Math.random() - 0.5) * a.radius,
+              (Math.random() - 0.5) * a.radius,
+              (Math.random() - 0.5) * a.radius
+            );
+            spawnAsteroid(newSize, a.mesh.position.clone().add(offset));
+          }
+        }
+
+        // Remove asteroid
+        scene.remove(a.mesh);
+        asteroids.splice(ai, 1);
+
+        // Remove bullet
+        scene.remove(b.mesh);
+        bullets.splice(bi, 1);
+        break;
+      }
+    }
+  }
+
+  // Ship vs asteroids
+  if (invulnTimer <= 0) {
+    for (let ai = asteroids.length - 1; ai >= 0; ai--) {
+      const a = asteroids[ai];
+      const dist = ship.position.distanceTo(a.mesh.position);
+      if (dist < a.radius + SHIP_COLLISION_RADIUS) {
+        playerHit();
+        break;
+      }
+    }
+  }
+}
+
+function playerHit() {
+  lives--;
+  updateHUD();
+  spawnExplosion(ship.position.clone(), 0x00ffff, 40, 0.4);
+  spawnExplosion(ship.position.clone(), 0xff4444, 20, 0.3);
+  invulnTimer = INVULN_TIME;
+
+  if (lives <= 0) {
+    gameState = 'gameover';
+    showScreen('gameover');
+  }
+}
+
+// ─── Wrapping ───
+function wrapPosition(pos) {
+  if (pos.x > HALF_ARENA) pos.x = -HALF_ARENA;
+  if (pos.x < -HALF_ARENA) pos.x = HALF_ARENA;
+  if (pos.y > HALF_ARENA) pos.y = -HALF_ARENA;
+  if (pos.y < -HALF_ARENA) pos.y = HALF_ARENA;
+  if (pos.z > HALF_ARENA) pos.z = -HALF_ARENA;
+  if (pos.z < -HALF_ARENA) pos.z = HALF_ARENA;
+}
+
+// ─── UI ───
+function updateHUD() {
+  scoreEl.textContent = 'SCORE: ' + score;
+  levelEl.textContent = 'LEVEL: ' + level;
+
+  livesEl.innerHTML = '';
+  for (let i = 0; i < MAX_LIVES; i++) {
+    const div = document.createElement('div');
+    div.className = 'life-icon' + (i < lives ? '' : ' lost');
+    livesEl.appendChild(div);
+  }
+}
+
+function showScreen(type) {
+  overlayEl.style.display = 'flex';
+  crosshairEl.style.display = 'none';
+  hudEl.style.display = 'none';
+
+  if (document.pointerLockElement) document.exitPointerLock();
+  pointerLocked = false;
+
+  if (type === 'title') {
+    overlayEl.innerHTML = `
+      <h1>ASTEROIDS3D</h1>
+      <h2>DEEP SPACE</h2>
+      <p>WASD - Fly &nbsp;|&nbsp; Mouse - Aim &nbsp;|&nbsp; Space/Click - Shoot</p>
+      <p>Q/E - Strafe Up/Down &nbsp;|&nbsp; P - Pause</p>
+      <p class="blink">PRESS ENTER TO LAUNCH</p>
+    `;
+  } else if (type === 'gameover') {
+    overlayEl.innerHTML = `
+      <h1 style="color:#f44;">GAME OVER</h1>
+      <h2>SCORE: ${score}</h2>
+      <p>You reached Level ${level}</p>
+      <p class="blink">PRESS ENTER TO RESTART</p>
+    `;
+  } else if (type === 'paused') {
+    overlayEl.innerHTML = `
+      <h1>PAUSED</h1>
+      <p class="blink">PRESS P TO RESUME</p>
+    `;
+  }
+}
+
+function hideScreen() {
+  overlayEl.style.display = 'none';
+  hudEl.style.display = 'flex';
+  crosshairEl.style.display = 'block';
+}
+
+// ─── Game Logic ───
+function startGame() {
+  // Clear everything
+  bullets.forEach(b => scene.remove(b.mesh));
+  asteroids.forEach(a => scene.remove(a.mesh));
+  particles.forEach(p => scene.remove(p.mesh));
+  bullets = [];
+  asteroids = [];
+  particles = [];
+
+  score = 0;
+  lives = MAX_LIVES;
+  level = 1;
+  invulnTimer = INVULN_TIME;
+
+  if (ship) scene.remove(ship);
+  createShip();
+  ship.position.set(0, 0, 0);
+  shipEuler.set(0, 0, 0);
+  ship.rotation.copy(shipEuler);
+
+  spawnWave();
+  updateHUD();
+  hideScreen();
+  gameState = 'playing';
+
+  // Lock pointer
+  renderer.domElement.requestPointerLock();
+}
+
+let shootCooldown = 0;
+
+function update(dt) {
+  if (gameState !== 'playing') return;
+
+  // ─── Ship movement ───
+  const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(ship.quaternion);
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(ship.quaternion);
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(ship.quaternion);
+
+  if (keys['KeyW'] || keys['ArrowUp']) ship.position.add(forward.clone().multiplyScalar(PLAYER_SPEED * dt));
+  if (keys['KeyS'] || keys['ArrowDown']) ship.position.add(forward.clone().multiplyScalar(-PLAYER_SPEED * dt * 0.6));
+  if (keys['KeyA']) ship.position.add(right.clone().multiplyScalar(-PLAYER_STRAFE * dt));
+  if (keys['KeyD']) ship.position.add(right.clone().multiplyScalar(PLAYER_STRAFE * dt));
+  if (keys['KeyQ']) ship.position.add(up.clone().multiplyScalar(PLAYER_STRAFE * dt));
+  if (keys['KeyE']) ship.position.add(up.clone().multiplyScalar(-PLAYER_STRAFE * dt));
+
+  wrapPosition(ship.position);
+
+  // Mouse look
+  shipEuler.y -= mouseX * MOUSE_SENSITIVITY;
+  shipEuler.x -= mouseY * MOUSE_SENSITIVITY;
+  shipEuler.x = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, shipEuler.x));
+  ship.quaternion.setFromEuler(shipEuler);
+  mouseX = 0;
+  mouseY = 0;
+
+  // Camera follows ship
+  const camOffset = new THREE.Vector3(0, 3, 12);
+  camOffset.applyQuaternion(ship.quaternion);
+  camera.position.copy(ship.position).add(camOffset);
+  camera.quaternion.copy(ship.quaternion);
+
+  // Invulnerability
+  if (invulnTimer > 0) {
+    invulnTimer -= dt;
+    ship.visible = Math.floor(invulnTimer * 10) % 2 === 0;
+  } else {
+    ship.visible = true;
+  }
+
+  // Engine glow pulse
+  const eng = ship.getObjectByName('engine');
+  if (eng) {
+    const thrust = keys['KeyW'] || keys['ArrowUp'];
+    eng.scale.setScalar(thrust ? 1.0 + Math.sin(Date.now() * 0.02) * 0.3 : 0.5);
+    eng.material.opacity = thrust ? 0.8 : 0.3;
+  }
+
+  // Shooting
+  shootCooldown -= dt;
+  if ((keys['Space'] || keys['mouseLeft']) && shootCooldown <= 0) {
+    shoot();
+    shootCooldown = 0.15;
+  }
+
+  // ─── Update bullets ───
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    b.mesh.position.add(b.velocity.clone().multiplyScalar(dt));
+    b.life -= dt;
+    wrapPosition(b.mesh.position);
+    if (b.life <= 0) {
+      scene.remove(b.mesh);
+      bullets.splice(i, 1);
+    }
+  }
+
+  // ─── Update asteroids ───
+  for (const a of asteroids) {
+    a.mesh.position.add(a.velocity.clone().multiplyScalar(dt));
+    a.mesh.rotation.x += a.rotSpeed.x * dt;
+    a.mesh.rotation.y += a.rotSpeed.y * dt;
+    a.mesh.rotation.z += a.rotSpeed.z * dt;
+    wrapPosition(a.mesh.position);
+  }
+
+  // ─── Update particles ───
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.mesh.position.add(p.velocity.clone().multiplyScalar(dt));
+    p.velocity.multiplyScalar(0.96);
+    p.life -= dt;
+    const t = Math.max(0, p.life / p.maxLife);
+    p.mesh.material.opacity = t;
+    p.mesh.scale.setScalar(t);
+    if (p.life <= 0) {
+      scene.remove(p.mesh);
+      particles.splice(i, 1);
+    }
+  }
+
+  // ─── Collisions ───
+  checkCollisions();
+
+  // ─── Level progression ───
+  if (asteroids.length === 0 && gameState === 'playing') {
+    level++;
+    updateHUD();
+    spawnWave();
+    // Brief invulnerability on new wave
+    invulnTimer = Math.max(invulnTimer, 1.0);
+  }
+}
+
+// ─── Input ───
+document.addEventListener('keydown', (e) => {
+  keys[e.code] = true;
+
+  if (e.code === 'Enter') {
+    if (gameState === 'title' || gameState === 'gameover') {
+      startGame();
+    }
+  }
+
+  if (e.code === 'KeyP') {
+    if (gameState === 'playing') {
+      gameState = 'paused';
+      showScreen('paused');
+    } else if (gameState === 'paused') {
+      gameState = 'playing';
+      hideScreen();
+      renderer.domElement.requestPointerLock();
+    }
+  }
+
+  if (e.code === 'Space') e.preventDefault();
+});
+
+document.addEventListener('keyup', (e) => {
+  keys[e.code] = false;
+});
+
+document.addEventListener('mousemove', (e) => {
+  if (pointerLocked) {
+    mouseX += e.movementX;
+    mouseY += e.movementY;
+  }
+});
+
+document.addEventListener('mousedown', (e) => {
+  if (e.button === 0) {
+    keys['mouseLeft'] = true;
+    if (gameState === 'playing' && !pointerLocked) {
+      renderer.domElement.requestPointerLock();
+    }
+  }
+});
+
+document.addEventListener('mouseup', (e) => {
+  if (e.button === 0) keys['mouseLeft'] = false;
+});
+
+document.addEventListener('pointerlockchange', () => {
+  pointerLocked = document.pointerLockElement === renderer.domElement;
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ─── Main Loop ───
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  update(dt);
+  renderer.render(scene, camera);
+}
+
+// ─── Boot ───
+initRenderer();
+camera.position.set(0, 20, 50);
+camera.lookAt(0, 0, 0);
+showScreen('title');
+animate();
+
+</script>
+</body>
+</html>
